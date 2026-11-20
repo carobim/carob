@@ -97,22 +97,24 @@ class LinuxCI
     end
   end
 
-  def with_build_output
+  def with_build_output(show_diagnostics: true)
     Tempfile.create('carob-ci-build') do |log|
       @build_log = log
       @build_diagnostic = false
       completed = false
       begin
-        yield
+        result = yield log
         completed = true
+        result
       rescue JobSkipped
         completed = true
         raise
       ensure
         @build_log = nil
-        log.flush
-        log.rewind
-        IO.copy_stream(log, $stdout) if @build_diagnostic || !completed
+        if !completed || (show_diagnostics && @build_diagnostic)
+          log.rewind
+          IO.copy_stream(log, $stdout)
+        end
       end
     end
   end
@@ -259,13 +261,15 @@ class LinuxCI
     if reuse
       return prepared.merge(image: cached.fetch('Id'))
     end
-    puts "==> Building setup image #{cached_name} (#{name})"
-    with_container(name, reference, workdir) do |container|
-      run_steps(name, container, workdir, setup)
-      docker('commit', '--change', "LABEL carob-ci.setup-key=#{cache_key}", container, cached_name)
-      inspect_images([cached_name])
-      # Retain IDs: another job may overwrite the same stable cache tag.
-      prepared.merge(image: inspect_image(cached_name).fetch('Id'))
+    with_build_output(show_diagnostics: false) do |log|
+      log.puts "==> Building setup image #{cached_name} (#{name})"
+      with_container(name, reference, workdir) do |container|
+        run_steps(name, container, workdir, setup)
+        docker('commit', '--change', "LABEL carob-ci.setup-key=#{cache_key}", container, cached_name)
+        inspect_images([cached_name])
+        # Retain IDs: another job may overwrite the same stable cache tag.
+        prepared.merge(image: inspect_image(cached_name).fetch('Id'))
+      end
     end
   end
 
